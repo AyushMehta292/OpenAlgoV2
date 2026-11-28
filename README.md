@@ -78,6 +78,90 @@ To test a digest without committing, set `OPENALGO_IMAGE=marketcalls/openalgo@sh
 
 `scripts/deploy.sh` pulls only the pinned (or `OPENALGO_IMAGE`) reference and exits if the resolved image is an unpinned `:latest` tag.
 
+---
+
+## Logging
+
+### Docker Container Logs
+Container stdout/stderr logs use the `json-file` driver with:
+- **Max size:** 10 MB per log file
+- **Max files:** 5 rotated files (~50 MB total per container)
+
+### Application File Logs
+When `LOG_TO_FILE = 'True'` in `.env`:
+- Logs are written to the `*_log` named volumes (`delta_log`, `fyers_log`)
+- Logs rotate daily and are retained for 14 days (`LOG_RETENTION = '14'`)
+- View logs: `docker exec openalgo-delta ls -la /app/log/`
+
+**Note:** Changing logging settings in `.env` or `docker-compose.yml` requires recreating the containers:
+```bash
+cd /opt/openalgo-v2 && sudo bash scripts/deploy.sh
+```
+
+---
+
+## Backups
+
+### Automated Daily Backups
+Install the daily backup cron job (runs at 03:30 server time):
+```bash
+sudo bash /opt/openalgo-v2/scripts/install-backup-cron.sh
+```
+
+The backup script (`scripts/backup.sh`) creates consistent backups of:
+- All SQLite databases (using `sqlite3 .backup` for consistency)
+- DuckDB files (direct copy)
+- Keys volumes (API keys, certificates)
+- Instance `.env` files
+
+### Backup Location & Retention
+- **Location:** `/var/backups/openalgo/YYYY-MM-DD.tar.gz`
+- **Retention:** 14 days (older archives are automatically deleted)
+- **Permissions:** Archives are `chmod 600` (root-only readable)
+- **Log file:** `/var/log/openalgo-backup.log`
+
+### Manual Backup
+```bash
+sudo bash /opt/openalgo-v2/scripts/backup.sh
+```
+
+### Restore from Backup
+1. Stop the containers:
+   ```bash
+   cd /opt/openalgo-v2 && docker compose down
+   ```
+
+2. Extract the backup:
+   ```bash
+   cd /var/backups/openalgo
+   tar -xzf YYYY-MM-DD.tar.gz
+   ```
+
+3. Restore databases (replace volume paths as needed):
+   ```bash
+   DELTA_DB_VOL=$(docker volume inspect openalgo-v2_delta_db --format '{{.Mountpoint}}')
+   cp /var/backups/openalgo/YYYY-MM-DD/delta/db/*.db "${DELTA_DB_VOL}/"
+   cp /var/backups/openalgo/YYYY-MM-DD/delta/db/*.duckdb "${DELTA_DB_VOL}/"
+   ```
+
+4. Restore keys:
+   ```bash
+   DELTA_KEYS_VOL=$(docker volume inspect openalgo-v2_delta_keys --format '{{.Mountpoint}}')
+   cp -a /var/backups/openalgo/YYYY-MM-DD/delta/keys/. "${DELTA_KEYS_VOL}/"
+   ```
+
+5. Restore `.env` (if needed):
+   ```bash
+   cp /var/backups/openalgo/YYYY-MM-DD/delta/.env /opt/openalgo-v2/instances/delta/.env
+   ```
+
+6. Start the containers:
+   ```bash
+   sudo bash /opt/openalgo-v2/scripts/deploy.sh
+   ```
+
+---
+
 ## Day-2 Operations (On the VM at `/opt/openalgo-v2`)
 
 ```bash
@@ -115,10 +199,12 @@ docker compose -f /opt/openalgo-v2/docker-compose.yml restart openalgo-fyers
 │   ├── openalgo-fyers.http.conf       # Fyers HTTP vhost (pre-SSL)
 │   └── openalgo-fyers.https.conf      # Fyers HTTPS vhost (post-SSL)
 ├── scripts/
+│   ├── backup.sh                      # Creates consistent daily backups of DBs, keys, and .env
 │   ├── bootstrap-env.sh               # Generates unique .env secrets on the VM
 │   ├── deploy.sh                      # Pulls the pinned image, starts stack, configures Nginx, checks health
 │   ├── enable-ssl.sh                  # Issues Let's Encrypt certs & enables HTTPS
-│   └── healthcheck.sh                 # Verifies containers, HTTP endpoints, Nginx, RAM/disk
+│   ├── healthcheck.sh                 # Verifies containers, HTTP endpoints, Nginx, RAM/disk
+│   └── install-backup-cron.sh         # Installs daily 03:30 backup cron job
 └── strategies/
     └── btc_15m_regime_trend.py        # Reference 15m BTC perpetual strategy (env-var API key only)
 ```
