@@ -17,7 +17,7 @@ Clean, isolated dual-instance deployment of the latest official [OpenAlgo](https
 ### Why Separate Instances?
 - Each instance has its own SQLite/DuckDB volumes, API keys (`/apikey`), `APP_KEY`, `API_KEY_PEPPER`, `FERNET_SALT`, and browser session cookies (`openalgo_delta_session` vs `openalgo_fyers_session`).
 - Strategies and API calls on Delta Exchange never collide with Fyers sessions or master contracts.
-- Uses the official upstream `marketcalls/openalgo:latest` image for fast, low-memory upgrades on a 2 GB RAM VM (`OPENBLAS_NUM_THREADS=1`, `STRATEGY_MEMORY_LIMIT_MB=256`, `shm_size: 256m`).
+- Uses the official upstream `marketcalls/openalgo:latest` image for fast, low-memory upgrades on a 2 GB RAM VM (`OPENBLAS_NUM_THREADS=1`, `STRATEGY_MEMORY_LIMIT_MB=1024`, `shm_size: 256m`).
 
 ---
 

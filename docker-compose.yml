@@ -25,7 +25,7 @@ services:
       - MKL_NUM_THREADS=1
       - NUMEXPR_NUM_THREADS=1
       - NUMBA_NUM_THREADS=1
-      - STRATEGY_MEMORY_LIMIT_MB=256
+      - STRATEGY_MEMORY_LIMIT_MB=1024
     shm_size: 256m
     healthcheck:
       test: ["CMD", "curl", "-f", "http://127.0.0.1:5000/auth/check-setup"]
@@ -61,7 +61,7 @@ services:
       - MKL_NUM_THREADS=1
       - NUMEXPR_NUM_THREADS=1
       - NUMBA_NUM_THREADS=1
-      - STRATEGY_MEMORY_LIMIT_MB=256
+      - STRATEGY_MEMORY_LIMIT_MB=1024
     shm_size: 256m
     healthcheck:
       test: ["CMD", "curl", "-f", "http://127.0.0.1:5000/auth/check-setup"]
