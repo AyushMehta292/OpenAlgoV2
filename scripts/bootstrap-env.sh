@@ -15,6 +15,7 @@ bootstrap_instance() {
 
     if [[ -f "${target}" ]]; then
         echo "[bootstrap] ${target} already exists; keeping existing secrets."
+        chown 1000:1000 "${target}" 2>/dev/null || true
         chmod 600 "${target}"
         return 0
     fi
@@ -25,6 +26,7 @@ bootstrap_instance() {
     fi
 
     cp "${example}" "${target}"
+    chown 1000:1000 "${target}" 2>/dev/null || true
     chmod 600 "${target}"
 
     local app_key pepper salt
