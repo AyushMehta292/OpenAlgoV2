@@ -1,0 +1,12 @@
+# Never commit runtime environment files or secrets
+instances/*/.env
+.env
+*.env.local
+*.pem
+*.key
+*.crt
+*.db
+*.duckdb
+*.log
+__pycache__/
+.DS_Store

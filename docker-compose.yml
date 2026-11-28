@@ -1,0 +1,94 @@
+services:
+  openalgo-delta:
+    image: marketcalls/openalgo:latest
+    container_name: openalgo-delta
+    ports:
+      - "127.0.0.1:5001:5000"
+      - "127.0.0.1:8766:8765"
+    volumes:
+      - delta_db:/app/db
+      - delta_log:/app/log
+      - delta_strategies:/app/strategies
+      - delta_keys:/app/keys
+      - delta_tmp:/app/tmp
+      - type: bind
+        source: ./instances/delta/.env
+        target: /app/.env
+        bind:
+          create_host_path: false
+    environment:
+      - FLASK_ENV=production
+      - FLASK_DEBUG=0
+      - TZ=Asia/Kolkata
+      - OPENBLAS_NUM_THREADS=1
+      - OMP_NUM_THREADS=1
+      - MKL_NUM_THREADS=1
+      - NUMEXPR_NUM_THREADS=1
+      - NUMBA_NUM_THREADS=1
+      - STRATEGY_MEMORY_LIMIT_MB=256
+    shm_size: 256m
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:5000/auth/check-setup"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 120s
+    restart: unless-stopped
+
+  openalgo-fyers:
+    image: marketcalls/openalgo:latest
+    container_name: openalgo-fyers
+    ports:
+      - "127.0.0.1:5002:5000"
+      - "127.0.0.1:8767:8765"
+    volumes:
+      - fyers_db:/app/db
+      - fyers_log:/app/log
+      - fyers_strategies:/app/strategies
+      - fyers_keys:/app/keys
+      - fyers_tmp:/app/tmp
+      - type: bind
+        source: ./instances/fyers/.env
+        target: /app/.env
+        bind:
+          create_host_path: false
+    environment:
+      - FLASK_ENV=production
+      - FLASK_DEBUG=0
+      - TZ=Asia/Kolkata
+      - OPENBLAS_NUM_THREADS=1
+      - OMP_NUM_THREADS=1
+      - MKL_NUM_THREADS=1
+      - NUMEXPR_NUM_THREADS=1
+      - NUMBA_NUM_THREADS=1
+      - STRATEGY_MEMORY_LIMIT_MB=256
+    shm_size: 256m
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:5000/auth/check-setup"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 120s
+    restart: unless-stopped
+
+volumes:
+  delta_db:
+    driver: local
+  delta_log:
+    driver: local
+  delta_strategies:
+    driver: local
+  delta_keys:
+    driver: local
+  delta_tmp:
+    driver: local
+  fyers_db:
+    driver: local
+  fyers_log:
+    driver: local
+  fyers_strategies:
+    driver: local
+  fyers_keys:
+    driver: local
+  fyers_tmp:
+    driver: local
