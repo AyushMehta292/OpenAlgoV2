@@ -8,6 +8,12 @@
 # scripts/deploy.sh. Do not use marketcalls/openalgo:latest.
 x-openalgo-image: &openalgo-image ${OPENALGO_IMAGE:-marketcalls/openalgo@sha256:8a4c01b3667dc3d39c967a8e65dfe985ab535342efa3966575a0b24a144fcbbf}
 
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
 services:
   openalgo-delta:
     image: *openalgo-image
@@ -44,6 +50,7 @@ services:
       retries: 5
       start_period: 120s
     restart: unless-stopped
+    logging: *default-logging
 
   openalgo-fyers:
     image: *openalgo-image
@@ -80,6 +87,7 @@ services:
       retries: 5
       start_period: 120s
     restart: unless-stopped
+    logging: *default-logging
 
 volumes:
   delta_db:
