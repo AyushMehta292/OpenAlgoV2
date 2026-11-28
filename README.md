@@ -1,6 +1,8 @@
 # OpenAlgoV2 — Dual-Instance Official OpenAlgo Deployment
 
-Clean, isolated dual-instance deployment of the latest official [OpenAlgo](https://github.com/marketcalls/openalgo) Docker image (`marketcalls/openalgo:latest`) on Akamai Cloud (Linode), separating **Delta Exchange** (Crypto) and **Fyers** (Indian Equities/F&O) into two independent containers, databases, cookie namespaces, and subdomains.
+Clean, isolated dual-instance deployment of the official [OpenAlgo](https://github.com/marketcalls/openalgo) Docker image on Akamai Cloud (Linode), separating **Delta Exchange** (Crypto) and **Fyers** (Indian Equities/F&O) into two independent containers, databases, cookie namespaces, and subdomains.
+
+The image is **pinned by digest** in `docker-compose.yml` (currently OpenAlgo **2.0.3.6**, `marketcalls/openalgo@sha256:8a4c01b3667dc3d39c967a8e65dfe985ab535342efa3966575a0b24a144fcbbf`). Upgrades are deliberate — see [Upgrading OpenAlgo](#upgrading-openalgo). `scripts/deploy.sh` refuses to run against an unpinned `:latest` tag.
 
 > **No GitHub Actions:** All deployment and upgrades run directly on the VM via `scripts/deploy.sh` (zero GitHub Actions usage/billing).
 > **Zero Secrets in Git:** `instances/*/.env` is gitignored. Unique `APP_KEY`, `API_KEY_PEPPER`, and `FERNET_SALT` secrets are generated locally on the VM by `scripts/bootstrap-env.sh`.
@@ -17,7 +19,7 @@ Clean, isolated dual-instance deployment of the latest official [OpenAlgo](https
 ### Why Separate Instances?
 - Each instance has its own SQLite/DuckDB volumes, API keys (`/apikey`), `APP_KEY`, `API_KEY_PEPPER`, `FERNET_SALT`, and browser session cookies (`openalgo_delta_session` vs `openalgo_fyers_session`).
 - Strategies and API calls on Delta Exchange never collide with Fyers sessions or master contracts.
-- Uses the official upstream `marketcalls/openalgo:latest` image for fast, low-memory upgrades on a 2 GB RAM VM (`OPENBLAS_NUM_THREADS=1`, `STRATEGY_MEMORY_LIMIT_MB=1024`, `shm_size: 256m`).
+- Uses a digest-pinned official `marketcalls/openalgo` image (OpenAlgo 2.0.3.6) so a 2 GB RAM VM is not silently upgraded. Thread and memory caps stay `OPENBLAS_NUM_THREADS=1`, `STRATEGY_MEMORY_LIMIT_MB=1024`, `shm_size: 256m`.
 
 ---
 
@@ -63,10 +65,26 @@ Then open each instance in your browser:
 
 ---
 
+## Upgrading OpenAlgo
+
+Do **not** run `docker compose pull` against `marketcalls/openalgo:latest`. A new upstream build would be applied to both live brokers without review.
+
+1. Confirm the new official image digest (and changelog) you want, for example:
+   `docker buildx imagetools inspect marketcalls/openalgo:latest` (or a version tag) and record the `Digest: sha256:…`.
+2. Update the pin in `docker-compose.yml` (the `x-openalgo-image` default) to `marketcalls/openalgo@sha256:<new-digest>`, and adjust the version comment. Commit and merge that change first.
+3. On the VM: `cd /opt/openalgo-v2 && git pull && sudo bash scripts/deploy.sh`.
+
+To test a digest without committing, set `OPENALGO_IMAGE=marketcalls/openalgo@sha256:<digest>` in the environment when you run `scripts/deploy.sh`. Both services share the same image.
+
+`scripts/deploy.sh` pulls only the pinned (or `OPENALGO_IMAGE`) reference and exits if the resolved image is an unpinned `:latest` tag.
+
 ## Day-2 Operations (On the VM at `/opt/openalgo-v2`)
 
 ```bash
-# Pull latest official OpenAlgo image and restart both instances
+# Restart both instances on the already-pinned image (does not pick up a new upstream build)
+cd /opt/openalgo-v2 && sudo bash scripts/deploy.sh
+
+# After merging a digest-pin change, pull that commit and then deploy
 cd /opt/openalgo-v2 && git pull && sudo bash scripts/deploy.sh
 
 # Check container status, local health endpoints, Nginx routing, and RAM/disk
@@ -86,7 +104,7 @@ docker compose -f /opt/openalgo-v2/docker-compose.yml restart openalgo-fyers
 ## Repository Layout
 
 ```text
-├── docker-compose.yml                 # Dual-instance compose (openalgo-delta + openalgo-fyers)
+├── docker-compose.yml                 # Dual-instance compose; image pinned by sha256 digest
 ├── instances/
 │   ├── delta/.env.example             # Delta Exchange config template (no secrets)
 │   └── fyers/.env.example             # Fyers config template (no secrets)
@@ -98,7 +116,7 @@ docker compose -f /opt/openalgo-v2/docker-compose.yml restart openalgo-fyers
 │   └── openalgo-fyers.https.conf      # Fyers HTTPS vhost (post-SSL)
 ├── scripts/
 │   ├── bootstrap-env.sh               # Generates unique .env secrets on the VM
-│   ├── deploy.sh                      # Pulls image, starts stack, configures Nginx, checks health
+│   ├── deploy.sh                      # Pulls the pinned image, starts stack, configures Nginx, checks health
 │   ├── enable-ssl.sh                  # Issues Let's Encrypt certs & enables HTTPS
 │   └── healthcheck.sh                 # Verifies containers, HTTP endpoints, Nginx, RAM/disk
 └── strategies/
