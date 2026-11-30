@@ -1,12 +1,24 @@
-# Pin both instances to the image currently running on the VM (inspected 29 Nov 2026).
-# OpenAlgo 2.0.3.6, built from marketcalls/openalgo main at
-# 31a37b7898a962d639ce9b34de39b28379574966 (image created 27 Nov 2026).
-# Repo digest: marketcalls/openalgo@sha256:8a4c01b3667dc3d39c967a8e65dfe985ab535342efa3966575a0b24a144fcbbf
+# OpenAlgo 2.0.3.8 + Alpha UI fixes ("uifix1"), deployed 30 Nov 2026.
+#   Base:  marketcalls/openalgo@sha256:611df1811223dd365ccb0921fac8ea66794e34684a0d01d2a5eab4d5ae86b052
+#          (upstream main 948c774a2aadab3f93d0a2ab2d87621f28de8408, version 2.0.3.8, created 30 Nov 2026)
+#   Patch: upgrades/2.0.3.8-uifix1/uifix.patch, frontend only (Order Book / Trade Book
+#          time column shows date + time in IST; Positions P&L % includes lot_size for
+#          Delta contracts and is derived from the REST P&L when there is no live LTP).
+#          The image replaces only /app/frontend/dist; no backend/Python changes.
+#   The image is built off-host (upgrades/2.0.3.8-uifix1/Dockerfile) and loaded with
+#   `docker load`. It is NOT on any registry, so `docker compose pull` and
+#   scripts/deploy.sh (which pulls) fail against this pin. Use
+#   `docker compose up -d --pull never <service>` instead.
 #
-# Upgrades are deliberate: change the digest below (or set OPENALGO_IMAGE to a
-# new @sha256:... reference) after reviewing the upstream changelog, then run
-# scripts/deploy.sh. Do not use marketcalls/openalgo:latest.
-x-openalgo-image: &openalgo-image ${OPENALGO_IMAGE:-marketcalls/openalgo@sha256:8a4c01b3667dc3d39c967a8e65dfe985ab535342efa3966575a0b24a144fcbbf}
+# Rollback: the previous pin is still on the VM, OpenAlgo 2.0.3.6 built from
+#   31a37b7898a962d639ce9b34de39b28379574966:
+#   OPENALGO_IMAGE=marketcalls/openalgo@sha256:8a4c01b3667dc3d39c967a8e65dfe985ab535342efa3966575a0b24a144fcbbf
+#   (2.0.3.7's migrations only add tables, so 2.0.3.6 still starts on the upgraded DB.)
+#
+# Upgrades are deliberate: change the image below (or set OPENALGO_IMAGE to a
+# new @sha256:... reference) after reviewing the upstream changelog.
+# Do not use marketcalls/openalgo:latest.
+x-openalgo-image: &openalgo-image ${OPENALGO_IMAGE:-openalgo-alpha:2.0.3.8-uifix1}
 
 x-logging: &default-logging
   driver: json-file
