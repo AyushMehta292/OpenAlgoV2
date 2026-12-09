@@ -1,0 +1,608 @@
+diff --git a/frontend/src/hooks/useLivePrice.test.tsx b/frontend/src/hooks/useLivePrice.test.tsx
+index cc459849..fe3c394c 100644
+--- a/frontend/src/hooks/useLivePrice.test.tsx
++++ b/frontend/src/hooks/useLivePrice.test.tsx
+@@ -85,3 +85,48 @@ describe('useLivePrice closed-position gate', () => {
+     await waitFor(() => expect(result.current.data[0].ltp).toBe(1350))
+   })
+ })
++
++describe('useLivePrice P&L %', () => {
++  beforeEach(() => {
++    marketData.clear()
++  })
++
++  it('includes lot_size in the investment for contract-sized positions (Delta)', async () => {
++    marketData.set('CRYPTO:BTCUSD.P', { data: { ltp: 102000 }, lastUpdate: Date.now() })
++    const items = [
++      {
++        symbol: 'BTCUSD.P',
++        exchange: 'CRYPTO',
++        quantity: 10,
++        average_price: 100000,
++        lot_size: 0.001,
++        ltp: 0,
++        pnl: 0,
++      },
++    ]
++    const { result } = renderHook(() => useLivePrice(items, { enabled: true }))
++    await waitFor(() => expect(result.current.data[0].ltp).toBe(102000))
++    expect(result.current.data[0].pnl).toBeCloseTo(20)
++    expect(result.current.data[0].pnlpercent).toBeCloseTo(2)
++  })
++
++  it('derives P&L % from the REST P&L when no live price is available', async () => {
++    const items = [
++      {
++        symbol: 'ETHUSD.P',
++        exchange: 'CRYPTO',
++        quantity: '-5' as unknown as number,
++        average_price: 3000,
++        lot_size: 0.01,
++        ltp: 0,
++        pnl: 3,
++      },
++    ]
++    const { result } = renderHook(() =>
++      useLivePrice(items, { enabled: true, useMultiQuotesFallback: false })
++    )
++    await waitFor(() => expect(result.current.data).toHaveLength(1))
++    // investment = 3000 * 5 * 0.01 = 150 -> 3 / 150 = 2%
++    expect(result.current.data[0].pnlpercent).toBeCloseTo(2)
++  })
++})
+diff --git a/frontend/src/hooks/useLivePrice.ts b/frontend/src/hooks/useLivePrice.ts
+index 2c414b78..1adf3350 100644
+--- a/frontend/src/hooks/useLivePrice.ts
++++ b/frontend/src/hooks/useLivePrice.ts
+@@ -3,6 +3,7 @@ import { type QuotesData, tradingApi } from '@/api/trading'
+ import { useMarketData } from '@/hooks/useMarketData'
+ import { useMarketStatus } from '@/hooks/useMarketStatus'
+ import { usePageVisibility } from '@/hooks/usePageVisibility'
++import { computePnlPercent, lotSizeOf, toNum } from '@/lib/pnlPercent'
+ import { useAuthStore } from '@/stores/authStore'
+ 
+ /**
+@@ -214,8 +215,9 @@ export function useLivePrice<T extends PriceableItem>(
+       const wsData = marketData.get(key)
+       const mqData = multiQuotes.get(key)
+ 
+-      const qty = item.quantity || 0
+-      const avgPrice = item.average_price || 0
++      // Coerced: some brokers (e.g. Fyers, Zerodha) send numbers as strings
++      const qty = toNum(item.quantity)
++      const avgPrice = toNum(item.average_price)
+ 
+       // Check if market is open for this exchange
+       const exchangeMarketOpen = isMarketOpen(item.exchange)
+@@ -263,8 +265,14 @@ export function useLivePrice<T extends PriceableItem>(
+ 
+       // For open positions: recalculate P&L and P&L% using live LTP
+       // This ensures real-time updates as LTP changes
+-      let calculatedPnl = item.pnl || 0
+-      let calculatedPnlPercent = item.pnlpercent || 0
++      let calculatedPnl = toNum(item.pnl)
++      // No live LTP: keep the broker's P&L%, or derive it from the REST P&L
++      // amount instead of showing 0% next to a non-zero P&L (e.g. Delta, whose
++      // positions carry no pnlpercent and no last price).
++      let calculatedPnlPercent = toNum(item.pnlpercent)
++      if (calculatedPnlPercent === 0 && calculatedPnl !== 0) {
++        calculatedPnlPercent = computePnlPercent(calculatedPnl, avgPrice, qty, item.lot_size)
++      }
+ 
+       // Get today's realized P&L if available (from sandbox mode)
+       // This ensures cumulative P&L (realized + unrealized) is shown correctly
+@@ -273,7 +281,7 @@ export function useLivePrice<T extends PriceableItem>(
+       if (currentLtp && avgPrice > 0) {
+         // Contract multiplier: e.g. 0.01 for Delta Exchange ETHUSD.P (1 lot = 0.01 ETH)
+         // Defaults to 1 for all standard brokers where qty is already in underlying units
+-        const lotSize = item.lot_size ?? 1
++        const lotSize = lotSizeOf(item.lot_size)
+ 
+         // Calculate unrealized P&L based on position direction
+         // Long (qty > 0): profit when ltp > avgPrice
+@@ -288,9 +296,9 @@ export function useLivePrice<T extends PriceableItem>(
+         // Total P&L = today's realized (from partial closes) + current unrealized
+         calculatedPnl = todayRealizedPnl + unrealizedPnl
+ 
+-        // P&L% based on total P&L and investment
+-        const investment = Math.abs(avgPrice * qty)
+-        calculatedPnlPercent = investment > 0 ? (calculatedPnl / investment) * 100 : 0
++        // P&L% based on total P&L and investment (investment includes the
++        // contract multiplier, same as the P&L above)
++        calculatedPnlPercent = computePnlPercent(calculatedPnl, avgPrice, qty, lotSize)
+       }
+ 
+       return {
+diff --git a/frontend/src/lib/brokerTime.test.ts b/frontend/src/lib/brokerTime.test.ts
+new file mode 100644
+index 00000000..37ee8aa8
+--- /dev/null
++++ b/frontend/src/lib/brokerTime.test.ts
+@@ -0,0 +1,49 @@
++import { describe, expect, it } from 'vitest'
++import { brokerTimestampValue, formatBrokerDateTime, parseBrokerTimestamp } from './brokerTime'
++
++describe('formatBrokerDateTime', () => {
++  it('formats Fyers "DD-Mon-YYYY HH:MM:SS" as IST wall clock with date', () => {
++    expect(formatBrokerDateTime('30-Nov-2026 05:30:02')).toBe('30-Nov-2026 05:30:02 am')
++    expect(formatBrokerDateTime('01-Sep-2026 15:04:59')).toBe('01-Sep-2026 03:04:59 pm')
++  })
++
++  it('formats Delta ISO UTC timestamps in IST', () => {
++    expect(formatBrokerDateTime('2026-11-30T00:00:02.123456Z')).toBe('30-Nov-2026 05:30:02 am')
++    expect(formatBrokerDateTime('2026-11-29T18:45:00Z')).toBe('30-Nov-2026 12:15:00 am')
++  })
++
++  it('formats epoch strings in seconds, ms and microseconds', () => {
++    const iso = '2026-11-30T00:00:02Z'
++    const ms = Date.parse(iso)
++    expect(formatBrokerDateTime(String(ms / 1000))).toBe('30-Nov-2026 05:30:02 am')
++    expect(formatBrokerDateTime(String(ms))).toBe('30-Nov-2026 05:30:02 am')
++    expect(formatBrokerDateTime(String(ms * 1000))).toBe('30-Nov-2026 05:30:02 am')
++    expect(formatBrokerDateTime(ms * 1000)).toBe('30-Nov-2026 05:30:02 am')
++  })
++
++  it('formats other Indian broker shapes as IST', () => {
++    expect(formatBrokerDateTime('09:15:00 30-11-2026')).toBe('30-Nov-2026 09:15:00 am')
++    expect(formatBrokerDateTime('30-11-2026 13:00:00')).toBe('30-Nov-2026 01:00:00 pm')
++    expect(formatBrokerDateTime('2026-11-30 12:00:00')).toBe('30-Nov-2026 12:00:00 pm')
++  })
++
++  it('never returns Invalid Date; falls back to raw', () => {
++    expect(formatBrokerDateTime('')).toBe('-')
++    expect(formatBrokerDateTime(undefined)).toBe('-')
++    expect(formatBrokerDateTime('10:15:30')).toBe('10:15:30')
++    expect(formatBrokerDateTime('garbage')).toBe('garbage')
++    expect(formatBrokerDateTime('32-Foo-2026 05:30:02')).not.toContain('Invalid')
++  })
++})
++
++describe('brokerTimestampValue', () => {
++  it('sorts Fyers strings chronologically and returns 0 when unreadable', () => {
++    expect(brokerTimestampValue('30-Nov-2026 05:30:03')).toBeGreaterThan(
++      brokerTimestampValue('30-Nov-2026 05:30:02')
++    )
++    expect(brokerTimestampValue('nope')).toBe(0)
++    expect(parseBrokerTimestamp('30-Nov-2026 05:30:02')?.toISOString()).toBe(
++      '2026-11-30T00:00:02.000Z'
++    )
++  })
++})
+diff --git a/frontend/src/lib/brokerTime.ts b/frontend/src/lib/brokerTime.ts
+new file mode 100644
+index 00000000..e7173335
+--- /dev/null
++++ b/frontend/src/lib/brokerTime.ts
+@@ -0,0 +1,152 @@
++/**
++ * Broker timestamp parsing/formatting for the Order Book and Trade Book.
++ *
++ * Brokers send many shapes:
++ *   - ISO 8601 with zone (Delta Exchange `created_at`, e.g. 2026-11-30T00:00:02.123Z)
++ *   - epoch numbers as strings in s / ms / µs (Delta docs describe µs strings)
++ *   - "DD-Mon-YYYY HH:MM:SS"      (Fyers orderDateTime, IST wall clock)
++ *   - "HH:MM:SS DD-MM-YYYY"       (Flattrade/Shoonya/Zebu/Firstock norentm)
++ *   - "DD-MM-YYYY HH:MM:SS"
++ *   - "YYYY-MM-DD HH:MM:SS"       (zone-less, IST wall clock)
++ * Zone-less wall clocks from Indian brokers are treated as IST (+05:30) so the
++ * result does not depend on the browser's time zone.
++ */
++
++const IST_OFFSET = '+05:30'
++const MONTHS: Record<string, string> = {
++  jan: '01',
++  feb: '02',
++  mar: '03',
++  apr: '04',
++  may: '05',
++  jun: '06',
++  jul: '07',
++  aug: '08',
++  sep: '09',
++  oct: '10',
++  nov: '11',
++  dec: '12',
++}
++
++function pad2(v: string): string {
++  return v.length === 1 ? `0${v}` : v
++}
++
++const MONTH_NAMES = [
++  'Jan',
++  'Feb',
++  'Mar',
++  'Apr',
++  'May',
++  'Jun',
++  'Jul',
++  'Aug',
++  'Sep',
++  'Oct',
++  'Nov',
++  'Dec',
++]
++
++/** "9:5" -> "09:05:00", "05:30:02" unchanged */
++function normTime(time: string): string {
++  const parts = time.split(':').map(pad2)
++  while (parts.length < 3) parts.push('00')
++  return parts.slice(0, 3).join(':')
++}
++
++function istDate(y: string, m: string, d: string, time: string): Date {
++  return new Date(`${y}-${pad2(m)}-${pad2(d)}T${normTime(time)}${IST_OFFSET}`)
++}
++
++/** Parse a broker timestamp into a Date, or null when it cannot be read. */
++export function parseBrokerTimestamp(raw: unknown): Date | null {
++  if (raw === null || raw === undefined) return null
++  const timestamp = String(raw).trim()
++  if (!timestamp) return null
++
++  // Epoch numbers (seconds, milliseconds, microseconds, nanoseconds)
++  if (/^\d{9,19}(\.\d+)?$/.test(timestamp)) {
++    const n = Number(timestamp)
++    let ms: number
++    if (n >= 1e17)
++      ms = n / 1e6 // ns
++    else if (n >= 1e14)
++      ms = n / 1e3 // µs
++    else if (n >= 1e11)
++      ms = n // ms
++    else ms = n * 1000 // s
++    const d = new Date(ms)
++    return Number.isNaN(d.getTime()) ? null : d
++  }
++
++  let m: RegExpMatchArray | null
++
++  // DD-Mon-YYYY HH:MM[:SS] (Fyers) — also accepts "/" or " " as separators
++  m = timestamp.match(
++    /^(\d{1,2})[-/ ]([A-Za-z]{3})[A-Za-z]*[-/ ](\d{4})[ T,]+(\d{1,2}:\d{1,2}(?::\d{1,2})?)/
++  )
++  if (m && MONTHS[m[2].toLowerCase()]) {
++    const d = istDate(m[3], MONTHS[m[2].toLowerCase()], m[1], m[4])
++    return Number.isNaN(d.getTime()) ? null : d
++  }
++
++  // HH:MM:SS DD-MM-YYYY (norentm)
++  m = timestamp.match(/^(\d{2}:\d{2}:\d{2})\s+(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/)
++  if (m) {
++    const d = istDate(m[4], m[3], m[2], m[1])
++    return Number.isNaN(d.getTime()) ? null : d
++  }
++
++  // DD-MM-YYYY HH:MM:SS
++  m = timestamp.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})[ T]+(\d{2}:\d{2}(?::\d{2})?)$/)
++  if (m) {
++    const d = istDate(m[3], m[2], m[1], m[4])
++    return Number.isNaN(d.getTime()) ? null : d
++  }
++
++  // YYYY-MM-DD[ T]HH:MM[:SS[.fff]] with no zone -> IST wall clock
++  m = timestamp.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}:\d{2}(?::\d{2})?)(\.\d+)?$/)
++  if (m) {
++    const d = new Date(
++      `${m[1]}-${m[2]}-${m[3]}T${normTime(m[4])}${m[5] ? m[5].slice(0, 4) : ''}${IST_OFFSET}`
++    )
++    return Number.isNaN(d.getTime()) ? null : d
++  }
++
++  // ISO with zone, RFC 2822, etc.
++  const d = new Date(timestamp)
++  return Number.isNaN(d.getTime()) ? null : d
++}
++
++/** Sortable number for a broker timestamp (0 when unreadable). */
++export function brokerTimestampValue(raw: unknown): number {
++  return parseBrokerTimestamp(raw)?.getTime() ?? 0
++}
++
++const DATE_TIME_FMT = new Intl.DateTimeFormat('en-IN', {
++  timeZone: 'Asia/Kolkata',
++  day: '2-digit',
++  month: '2-digit',
++  year: 'numeric',
++  hour: '2-digit',
++  minute: '2-digit',
++  second: '2-digit',
++  hour12: true,
++})
++
++/**
++ * Format a broker timestamp as "30-Nov-2026 05:30:02 am" in IST.
++ * Never returns "Invalid Date": unreadable input is shown as sent.
++ */
++export function formatBrokerDateTime(raw: unknown): string {
++  if (raw === null || raw === undefined || String(raw).trim() === '') return '-'
++  const date = parseBrokerTimestamp(raw)
++  if (!date) return String(raw)
++  const parts: Record<string, string> = {}
++  for (const p of DATE_TIME_FMT.formatToParts(date)) parts[p.type] = p.value
++  const month = MONTH_NAMES[Number(parts.month) - 1]
++  if (!parts.day || !month || !parts.year || !parts.hour) return String(raw)
++  const hour = parts.hour === '00' ? '12' : parts.hour
++  const period = (parts.dayPeriod || '').toLowerCase()
++  return `${parts.day}-${month}-${parts.year} ${hour}:${parts.minute}:${parts.second}${period ? ` ${period}` : ''}`
++}
+diff --git a/frontend/src/lib/pnlPercent.test.ts b/frontend/src/lib/pnlPercent.test.ts
+new file mode 100644
+index 00000000..bf337bf3
+--- /dev/null
++++ b/frontend/src/lib/pnlPercent.test.ts
+@@ -0,0 +1,23 @@
++import { describe, expect, it } from 'vitest'
++import { computePnlPercent, lotSizeOf, toNum } from './pnlPercent'
++
++describe('computePnlPercent', () => {
++  it('includes lot_size in the investment (Delta BTCUSD.P, 0.001)', () => {
++    // 10 contracts @ 100000 avg, ltp 102000 -> pnl = 2000*10*0.001 = 20, investment = 1000
++    expect(computePnlPercent(20, 100000, 10, 0.001)).toBeCloseTo(2)
++  })
++  it('handles shorts and string quantities (Fyers)', () => {
++    expect(computePnlPercent('50', '100', '-10')).toBeCloseTo(5)
++    expect(computePnlPercent(-50, 100, '10', undefined)).toBeCloseTo(-5)
++  })
++  it('returns 0 for closed positions or missing avg price', () => {
++    expect(computePnlPercent(500, 100, 0)).toBe(0)
++    expect(computePnlPercent(500, 0, 10)).toBe(0)
++  })
++  it('helpers coerce safely', () => {
++    expect(lotSizeOf(undefined)).toBe(1)
++    expect(lotSizeOf(0)).toBe(1)
++    expect(lotSizeOf('0.01')).toBe(0.01)
++    expect(toNum('abc')).toBe(0)
++  })
++})
+diff --git a/frontend/src/lib/pnlPercent.ts b/frontend/src/lib/pnlPercent.ts
+new file mode 100644
+index 00000000..665eaea7
+--- /dev/null
++++ b/frontend/src/lib/pnlPercent.ts
+@@ -0,0 +1,37 @@
++/**
++ * P&L % helpers shared by useLivePrice and the Positions page.
++ *
++ * Investment = |average_price x quantity x lot_size|. lot_size is the contract
++ * multiplier (e.g. 0.001 for Delta BTCUSD.P, 0.01 for ETHUSD.P) and defaults
++ * to 1 for brokers whose quantity is already in underlying units. The same
++ * multiplier is applied to P&L, so it must be applied to the denominator too.
++ */
++
++/** Coerce a broker number that may arrive as a string ("5", "-10"). */
++export function toNum(value: unknown): number {
++  const n = Number(value)
++  return Number.isFinite(n) ? n : 0
++}
++
++/** Contract multiplier, defaulting to 1 when missing / zero / invalid. */
++export function lotSizeOf(value: unknown): number {
++  const n = toNum(value)
++  return n > 0 ? n : 1
++}
++
++/**
++ * P&L % for an OPEN position from its P&L amount. Returns 0 when the position
++ * is closed (qty 0) or has no average price, like Zerodha.
++ */
++export function computePnlPercent(
++  pnl: unknown,
++  averagePrice: unknown,
++  quantity: unknown,
++  lotSize?: unknown
++): number {
++  const qty = toNum(quantity)
++  const avg = toNum(averagePrice)
++  if (qty === 0 || avg === 0) return 0
++  const investment = Math.abs(avg * qty * lotSizeOf(lotSize))
++  return investment > 0 ? (toNum(pnl) / investment) * 100 : 0
++}
+diff --git a/frontend/src/pages/OrderBook.tsx b/frontend/src/pages/OrderBook.tsx
+index 6e03b828..7092e490 100644
+--- a/frontend/src/pages/OrderBook.tsx
++++ b/frontend/src/pages/OrderBook.tsx
+@@ -55,6 +55,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+ import { type OrderEventType, useOrderEventRefresh } from '@/hooks/useOrderEventRefresh'
+ // Note: AlertDialog still used for Cancel All Orders
+ import { useSupportedExchanges } from '@/hooks/useSupportedExchanges'
++import { brokerTimestampValue, formatBrokerDateTime } from '@/lib/brokerTime'
+ import { keyedRows } from '@/lib/rowKeys'
+ import { cn, makeFormatCurrency, sanitizeCSV } from '@/lib/utils'
+ import { useAuthStore } from '@/stores/authStore'
+@@ -78,49 +79,18 @@ const ORDER_BOOK_EVENTS: OrderEventType[] = [
+ ]
+ 
+ /**
+- * Helper to convert various broker timestamp formats into a sortable number.
+- * Ensures chronological accuracy for non-ISO formats.
++ * Sortable number for the many broker timestamp formats (shared helper).
+  */
+ function parseTimestamp(timestamp: string): number {
+-  if (!timestamp) return 0
+-
+-  let date = new Date(timestamp)
+-
+-  // If invalid, try "HH:MM:SS DD-MM-YYYY" (Flattrade/Shoonya/Zebu/Firstock norentm format)
+-  if (Number.isNaN(date.getTime())) {
+-    const norentm = timestamp.match(/^(\d{2}:\d{2}:\d{2})\s+(\d{2})-(\d{2})-(\d{4})$/)
+-    if (norentm) {
+-      date = new Date(`${norentm[4]}-${norentm[3]}-${norentm[2]}T${norentm[1]}`)
+-    }
+-  }
+-
+-  // If invalid, try "DD-MM-YYYY HH:MM:SS"
+-  if (Number.isNaN(date.getTime())) {
+-    const ddmmyyyy = timestamp.match(/^(\d{2})-(\d{2})-(\d{4})\s+(\d{2}:\d{2}:\d{2})$/)
+-    if (ddmmyyyy) {
+-      date = new Date(`${ddmmyyyy[3]}-${ddmmyyyy[2]}-${ddmmyyyy[1]}T${ddmmyyyy[4]}`)
+-    }
+-  }
+-
+-  return date.getTime() || 0
++  return brokerTimestampValue(timestamp)
+ }
+ 
++/**
++ * Date + time in IST, e.g. "30-Nov-2026 05:30:02 am".
++ * Falls back to the raw broker string, never "Invalid Date".
++ */
+ function formatTime(timestamp: string): string {
+-  if (!timestamp) return '-'
+-
+-  const timeValue = parseTimestamp(timestamp)
+-  if (timeValue === 0) {
+-    // Last resort: extract HH:MM:SS if embedded in the string
+-    const timeMatch = timestamp.match(/(\d{2}:\d{2}:\d{2})/)
+-    return timeMatch ? timeMatch[1] : timestamp
+-  }
+-
+-  const date = new Date(timeValue)
+-  return date.toLocaleTimeString('en-IN', {
+-    hour: '2-digit',
+-    minute: '2-digit',
+-    second: '2-digit',
+-  })
++  return formatBrokerDateTime(timestamp)
+ }
+ 
+ const statusConfig: Record<string, { icon: typeof CheckCircle2; color: string; label: string }> = {
+@@ -802,7 +772,7 @@ export default function OrderBook() {
+                                   <span className="text-sm">{status.label}</span>
+                                 </div>
+                               </TableCell>
+-                              <TableCell className="text-sm text-muted-foreground">
++                              <TableCell className="text-sm text-muted-foreground whitespace-nowrap">
+                                 {formatTime(order.timestamp)}
+                               </TableCell>
+                               <TableCell>
+diff --git a/frontend/src/pages/Positions.tsx b/frontend/src/pages/Positions.tsx
+index ead793a0..1f2b534b 100644
+--- a/frontend/src/pages/Positions.tsx
++++ b/frontend/src/pages/Positions.tsx
+@@ -56,6 +56,7 @@ import { useLivePrice } from '@/hooks/useLivePrice'
+ import { useOrderEventRefresh } from '@/hooks/useOrderEventRefresh'
+ import { usePageVisibility } from '@/hooks/usePageVisibility'
+ import { useSupportedExchanges } from '@/hooks/useSupportedExchanges'
++import { computePnlPercent, toNum } from '@/lib/pnlPercent'
+ import { cn, makeFormatCurrency, sanitizeCSV } from '@/lib/utils'
+ import { useAuthStore } from '@/stores/authStore'
+ import { onModeChange } from '@/stores/themeStore'
+@@ -118,27 +119,22 @@ function positionKeys(positions: Position[]): string[] {
+ }
+ 
+ function calculatePnlPercent(position: Position): number {
+-  const avgPrice = Number(position.average_price) || 0
+-  const qty = Number(position.quantity) || 0
+-  const pnl = Number(position.pnl) || 0
++  const avgPrice = toNum(position.average_price)
++  const qty = toNum(position.quantity)
++  const pnl = toNum(position.pnl)
+ 
+-  // Use API-provided pnlpercent if available
+-  if (position.pnlpercent !== undefined && position.pnlpercent !== null) {
+-    return Number(position.pnlpercent) || 0
+-  }
+-
+-  if (avgPrice === 0) return 0
+-
+-  // For open positions with quantity, calculate based on investment
+-  if (qty !== 0) {
+-    const investment = Math.abs(avgPrice * qty)
+-    return investment > 0 ? (pnl / investment) * 100 : 0
+-  }
++  // Use API/live-provided pnlpercent when it is a real non-zero figure
++  const provided = toNum(position.pnlpercent)
++  if (provided !== 0) return provided
+ 
+   // For closed positions (qty=0), return 0% like Zerodha
+   // We cannot reliably calculate P&L% without knowing the original quantity
+   // The P&L amount is still shown correctly from the API
+-  return 0
++  if (qty === 0 || avgPrice === 0) return 0
++
++  // Otherwise derive it from the P&L amount and the investment, including the
++  // contract multiplier (lot_size, e.g. 0.001 for Delta BTCUSD.P)
++  return computePnlPercent(pnl, avgPrice, qty, position.lot_size)
+ }
+ 
+ const EXCHANGE_COLORS: Record<string, string> = {
+diff --git a/frontend/src/pages/TradeBook.tsx b/frontend/src/pages/TradeBook.tsx
+index ad1a8781..2498bb8d 100644
+--- a/frontend/src/pages/TradeBook.tsx
++++ b/frontend/src/pages/TradeBook.tsx
+@@ -34,6 +34,7 @@ import {
+ } from '@/components/ui/table'
+ import { useOrderEventRefresh } from '@/hooks/useOrderEventRefresh'
+ import { useSupportedExchanges } from '@/hooks/useSupportedExchanges'
++import { brokerTimestampValue, formatBrokerDateTime } from '@/lib/brokerTime'
+ import { keyedRows } from '@/lib/rowKeys'
+ import { cn, makeFormatCurrency, sanitizeCSV } from '@/lib/utils'
+ import { useAuthStore } from '@/stores/authStore'
+@@ -55,49 +56,18 @@ interface SortConfig {
+ }
+ 
+ /**
+- * Helper to convert various broker timestamp formats into a sortable number.
+- * Ensures chronological accuracy for non-ISO formats.
++ * Sortable number for the many broker timestamp formats (shared helper).
+  */
+ function parseTimestamp(timestamp: string): number {
+-  if (!timestamp) return 0
+-
+-  let date = new Date(timestamp)
+-
+-  // If invalid, try "HH:MM:SS DD-MM-YYYY" (Flattrade/Shoonya/Zebu/Firstock norentm format)
+-  if (Number.isNaN(date.getTime())) {
+-    const norentm = timestamp.match(/^(\d{2}:\d{2}:\d{2})\s+(\d{2})-(\d{2})-(\d{4})$/)
+-    if (norentm) {
+-      date = new Date(`${norentm[4]}-${norentm[3]}-${norentm[2]}T${norentm[1]}`)
+-    }
+-  }
+-
+-  // If invalid, try "DD-MM-YYYY HH:MM:SS"
+-  if (Number.isNaN(date.getTime())) {
+-    const ddmmyyyy = timestamp.match(/^(\d{2})-(\d{2})-(\d{4})\s+(\d{2}:\d{2}:\d{2})$/)
+-    if (ddmmyyyy) {
+-      date = new Date(`${ddmmyyyy[3]}-${ddmmyyyy[2]}-${ddmmyyyy[1]}T${ddmmyyyy[4]}`)
+-    }
+-  }
+-
+-  return date.getTime() || 0
++  return brokerTimestampValue(timestamp)
+ }
+ 
++/**
++ * Date + time in IST, e.g. "30-Nov-2026 05:30:02 am".
++ * Falls back to the raw broker string, never "Invalid Date".
++ */
+ function formatTime(timestamp: string): string {
+-  if (!timestamp) return '-'
+-
+-  const timeValue = parseTimestamp(timestamp)
+-  if (timeValue === 0) {
+-    // Last resort: extract HH:MM:SS if embedded in the string
+-    const timeMatch = timestamp.match(/(\d{2}:\d{2}:\d{2})/)
+-    return timeMatch ? timeMatch[1] : timestamp
+-  }
+-
+-  const date = new Date(timeValue)
+-  return date.toLocaleTimeString('en-IN', {
+-    hour: '2-digit',
+-    minute: '2-digit',
+-    second: '2-digit',
+-  })
++  return formatBrokerDateTime(timestamp)
+ }
+ 
+ /**
+@@ -594,7 +564,7 @@ export default function TradeBook() {
+                           {formatCurrency(trade.trade_value)}
+                         </TableCell>
+                         <TableCell className="font-mono text-xs">{trade.orderid}</TableCell>
+-                        <TableCell className="text-sm text-muted-foreground">
++                        <TableCell className="text-sm text-muted-foreground whitespace-nowrap">
+                           {formatTime(trade.timestamp)}
+                         </TableCell>
+                       </TableRow>
