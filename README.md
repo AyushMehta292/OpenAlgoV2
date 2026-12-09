@@ -2,7 +2,7 @@
 
 Clean, isolated dual-instance deployment of the official [OpenAlgo](https://github.com/marketcalls/openalgo) Docker image on Akamai Cloud (Linode), separating **Delta Exchange** (Crypto) and **Fyers** (Indian Equities/F&O) into two independent containers, databases, cookie namespaces, and subdomains.
 
-The image is **pinned by digest** in `docker-compose.yml` (currently OpenAlgo **2.0.3.6**, `marketcalls/openalgo@sha256:8a4c01b3667dc3d39c967a8e65dfe985ab535342efa3966575a0b24a144fcbbf`). Upgrades are deliberate — see [Upgrading OpenAlgo](#upgrading-openalgo). `scripts/deploy.sh` refuses to run against an unpinned `:latest` tag.
+The image is **pinned by digest** in `docker-compose.yml` (currently OpenAlgo **2.0.4.1** plus the Alpha UI patch, image `openalgo-alpha:2.0.4.1-uifix2` built on `marketcalls/openalgo@sha256:e398006551519a2761ccf6f5e70c326d09c15a48ae742f1f3587bb09cd48354d`; see `upgrades/`). Upgrades are deliberate — see [Upgrading OpenAlgo](#upgrading-openalgo). `scripts/deploy.sh` refuses to run against an unpinned `:latest` tag.
 
 > **No GitHub Actions:** All deployment and upgrades run directly on the VM via `scripts/deploy.sh` (zero GitHub Actions usage/billing).
 > **Zero Secrets in Git:** `instances/*/.env` is gitignored. Unique `APP_KEY`, `API_KEY_PEPPER`, and `FERNET_SALT` secrets are generated locally on the VM by `scripts/bootstrap-env.sh`.
